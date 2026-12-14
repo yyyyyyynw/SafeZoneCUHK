@@ -50,20 +50,20 @@ data class Event(
     val id: String, // MongoDB 的 _id
     val title: String,
     val description: String,
-    val type: String, // "Help", "Danger", "LostFound"
+    val type: String,
     val latitude: Double,
     val longitude: Double,
     val created_by: String,
     val created_at: String
 )
 
+// 建立事件請求。created_by 由後端依 JWT 填入，前端不需要（也不能）指定。
 data class EventCreate(
     val title: String,
     val description: String,
     val type: String,
     val latitude: Double,
-    val longitude: Double,
-    val created_by: String
+    val longitude: Double
 )
 
 // --- 聊天消息模型 ---
@@ -73,6 +73,12 @@ data class ChatMessage(
     val sender_name: String,
     val content: String,
     val timestamp: String? = null
+)
+
+// 發送訊息請求；sender 資訊一律由後端從 JWT 取得，避免偽冒。
+data class ChatMessageCreate(
+    val event_id: String,
+    val content: String
 )
 
 // --- 新增：FCM Token 註冊請求 ---

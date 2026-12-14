@@ -4,8 +4,15 @@
 # Android SDK 路徑（由 Android Studio 自動產生，Windows 需轉義反斜線）
 sdk.dir=C\:\\Users\\<you>\\AppData\\Local\\Android\\Sdk
 
-# Google Maps（Google Cloud Console → Maps SDK for Android）
+# Google Maps（Google Cloud Console 啟用 Maps SDK for Android）
 MAPS_API_KEY=your-maps-api-key
+
+# Google 登入用的 Web Client ID（必須與後端 .env 的 GOOGLE_CLIENT_ID 相同）
+GOOGLE_WEB_CLIENT_ID=your-google-oauth-client-id.apps.googleusercontent.com
+
+# 後端網址。模擬器用 10.0.2.2（= 主機的 localhost），實機請改成電腦的區網 IP 或 HTTPS 網域。
+# 預設值：http://10.0.2.2:8000/
+BACKEND_BASE_URL=http://10.0.2.2:8000/
 
 # Firebase（Firebase Console → 專案設定 → 您的應用程式）
 FIREBASE_APP_ID=1:000000000000:android:0000000000000000

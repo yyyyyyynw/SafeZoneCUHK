@@ -1,0 +1,19 @@
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [".venv", "static"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# E501 交給 ruff format 處理（長字串無法自動換行）
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011"]
+# FastAPI 的 Depends() 慣例就是在參數預設值呼叫
+"routers/*" = ["B008"]
+"security.py" = ["B008"]

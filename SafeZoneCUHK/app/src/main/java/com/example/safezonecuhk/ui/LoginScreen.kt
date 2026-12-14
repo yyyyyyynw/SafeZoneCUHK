@@ -5,10 +5,28 @@ import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -18,6 +36,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.example.safezonecuhk.BuildConfig
 import com.example.safezonecuhk.api.RetrofitClient
 import com.example.safezonecuhk.api.SessionManager
 import com.example.safezonecuhk.model.GoogleLoginRequest
@@ -26,8 +45,8 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
 import kotlinx.coroutines.launch
-import retrofit2.HttpException
 import org.json.JSONObject
+import retrofit2.HttpException
 
 @Composable
 fun LoginScreen(navController: NavController) {
@@ -38,72 +57,130 @@ fun LoginScreen(navController: NavController) {
     var password by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
 
-    // --- Google Sign-In 配置 ---
-    // 請確保此 Client ID 與你的 google-services.json 以及 Firebase 控制台中的 Web Client ID 一致
-    val WEB_CLIENT_ID = "369559170292-olht65c7hvfl78tcf03rfepqc08kofr1.apps.googleusercontent.com"
+    // Web Client ID 由 local.properties / 環境變數注入，與後端 GOOGLE_CLIENT_ID 相同。
+    val webClientId = BuildConfig.GOOGLE_WEB_CLIENT_ID
+    val googleConfigured = webClientId.isNotBlank()
 
-    val gso = remember {
+    val gso = remember(webClientId) {
         GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(WEB_CLIENT_ID)
+            .apply { if (webClientId.isNotBlank()) requestIdToken(webClientId) }
             .requestEmail()
             .build()
     }
 
-    val googleSignInClient = remember {
+    val googleSignInClient = remember(webClientId) {
         GoogleSignIn.getClient(context, gso)
     }
 
-    // --- Google 登錄結果回調 ---
     val googleSignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        if (result.resultCode != Activity.RESULT_OK) {
+            return@rememberLauncherForActivityResult
+        }
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account.idToken
+
+            if (idToken == null) {
+                Toast.makeText(context, "Google did not return an ID token", Toast.LENGTH_SHORT)
+                    .show()
+                return@rememberLauncherForActivityResult
+            }
+
+            isLoading = true
+            scope.launch {
+                try {
+                    val response = RetrofitClient.instance.googleLogin(GoogleLoginRequest(idToken))
+                    SessionManager.saveSession(response)
+                    Toast.makeText(context, "Google login successful", Toast.LENGTH_SHORT).show()
+                    navController.navigate("map") {
+                        popUpTo("login") { inclusive = true }
+                    }
+                } catch (e: HttpException) {
+                    val errorBody = e.response()?.errorBody()?.string()
+                    Log.e("GoogleLogin", "Backend error: ${e.code()} $errorBody")
+                    val message = try {
+                        val json = JSONObject(errorBody ?: "")
+                        if (json.has("detail")) json.getString("detail") else "Google login failed"
+                    } catch (jsonException: Exception) {
+                        "Google login failed (${e.code()})"
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        context,
+                        "Network error: ${e.message}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } finally {
+                    isLoading = false
+                }
+            }
+        } catch (e: ApiException) {
+            Log.e("GoogleLogin", "Google Sign-In SDK failed: ${e.statusCode}")
+            Toast.makeText(
+                context,
+                "Google sign-in failed: ${e.statusCode}",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun startGoogleSignIn() {
+        if (!googleConfigured) {
+            Toast.makeText(
+                context,
+                "Google sign-in is not configured (missing GOOGLE_WEB_CLIENT_ID)",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        googleSignInLauncher.launch(googleSignInClient.signInIntent)
+    }
+
+    fun loginWithPassword(cleanEmail: String, cleanPassword: String) {
+        isLoading = true
+        scope.launch {
             try {
-                // 1. 從 Google 獲取賬戶信息
-                val account = task.getResult(ApiException::class.java)
-                val idToken = account.idToken
+                val response = RetrofitClient.instance.login(UserLogin(cleanEmail, cleanPassword))
+                SessionManager.saveSession(response)
+                navController.navigate("map") {
+                    popUpTo("login") { inclusive = true }
+                }
+            } catch (e: HttpException) {
+                val errorBody = e.response()?.errorBody()?.string()
+                Log.e("LoginError", "Code: ${e.code()}, Body: $errorBody")
 
-                if (idToken != null) {
-                    isLoading = true
-                    scope.launch {
-                        try {
-                            // 2. 將 ID Token 發送給後端驗證並獲取/創建 MongoDB 用戶
-                            val response = RetrofitClient.instance.googleLogin(GoogleLoginRequest(idToken))
-
-                            // 3. 保存 Session (Unified Profile)
-                            SessionManager.saveSession(response)
-
-                            Toast.makeText(context, "Google Login Successful", Toast.LENGTH_SHORT).show()
-
-                            // 4. 跳轉到地圖
-                            navController.navigate("map") {
-                                popUpTo("login") { inclusive = true }
-                            }
-                        } catch (e: HttpException) {
-                            val errorBody = e.response()?.errorBody()?.string()
-                            Log.e("GoogleLogin", "Backend Error: $errorBody")
-                            val errorMessage = try {
-                                val json = JSONObject(errorBody ?: "")
-                                if (json.has("detail")) json.getString("detail") else "Google Login Failed"
-                            } catch (jsonException: Exception) { "Google Login Failed: ${e.code()}" }
-                            Toast.makeText(context, errorMessage, Toast.LENGTH_SHORT).show()
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Network Error: ${e.message}", Toast.LENGTH_SHORT).show()
-                        } finally {
-                            isLoading = false
-                        }
+                val message = try {
+                    val json = JSONObject(errorBody ?: "")
+                    when {
+                        json.has("detail") -> json.getString("detail")
+                        json.has("message") -> json.getString("message")
+                        else -> "Login failed"
+                    }
+                } catch (jsonException: Exception) {
+                    if (e.code() == 500) {
+                        "Server error. Please check the backend logs."
+                    } else {
+                        "Login failed (${e.code()})"
                     }
                 }
-            } catch (e: ApiException) {
-                Log.e("GoogleLogin", "Google Sign In SDK Failed: ${e.statusCode}")
-                Toast.makeText(context, "Google Sign In Failed: ${e.statusCode}", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Log.e("LoginError", "Exception: ${e.message}")
+                Toast.makeText(context, "Network error: ${e.message}", Toast.LENGTH_SHORT).show()
+            } finally {
+                isLoading = false
             }
         }
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -113,7 +190,6 @@ fun LoginScreen(navController: NavController) {
         Text(text = "SID: 1155213082", fontSize = 16.sp, color = Color.Gray)
         Spacer(modifier = Modifier.height(32.dp))
 
-        // Email 輸入框
         OutlinedTextField(
             value = email,
             onValueChange = { email = it },
@@ -125,7 +201,6 @@ fun LoginScreen(navController: NavController) {
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Password 輸入框
         OutlinedTextField(
             value = password,
             onValueChange = { password = it },
@@ -138,84 +213,52 @@ fun LoginScreen(navController: NavController) {
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // --- 登錄按鈕 (包含邏輯判斷) ---
         Button(
             onClick = {
                 val cleanEmail = email.trim()
                 val cleanPassword = password.trim()
 
-                if (cleanEmail.isNotEmpty()) {
-                    // *** 關鍵邏輯：檢測 Gmail 並自動跳轉 ***
-                    if (cleanEmail.endsWith("@gmail.com", ignoreCase = true)) {
-                        Toast.makeText(context, "Gmail detected. Redirecting to Google Login...", Toast.LENGTH_SHORT).show()
-                        // 直接啓動 Google 登錄 Intent，不走普通登錄流程
-                        val signInIntent = googleSignInClient.signInIntent
-                        googleSignInLauncher.launch(signInIntent)
-                    } else {
-                        // --- 普通登錄流程 (MongoDB) ---
-                        if (cleanPassword.isNotEmpty()) {
-                            isLoading = true
-                            scope.launch {
-                                try {
-                                    // 發送賬號密碼到後端
-                                    val response = RetrofitClient.instance.login(UserLogin(cleanEmail, cleanPassword))
-
-                                    // 保存 Session
-                                    SessionManager.saveSession(response)
-
-                                    navController.navigate("map") {
-                                        popUpTo("login") { inclusive = true }
-                                    }
-                                } catch (e: HttpException) {
-                                    // 處理 500 等錯誤
-                                    val errorBody = e.response()?.errorBody()?.string()
-                                    Log.e("LoginError", "Code: ${e.code()}, Body: $errorBody")
-
-                                    val errorMessage = try {
-                                        val json = JSONObject(errorBody ?: "")
-                                        when {
-                                            json.has("detail") -> json.getString("detail")
-                                            json.has("message") -> json.getString("message")
-                                            else -> "Login Failed"
-                                        }
-                                    } catch (jsonException: Exception) {
-                                        if (e.code() == 500) "Server Error (500). Please check backend logs."
-                                        else "Login Failed (Code: ${e.code()})"
-                                    }
-                                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                                } catch (e: Exception) {
-                                    Log.e("LoginError", "Exception: ${e.message}")
-                                    Toast.makeText(context, "Network Error: ${e.message}", Toast.LENGTH_SHORT).show()
-                                } finally {
-                                    isLoading = false
-                                }
-                            }
-                        } else {
-                            Toast.makeText(context, "Please enter password", Toast.LENGTH_SHORT).show()
-                        }
+                when {
+                    cleanEmail.isEmpty() -> {
+                        Toast.makeText(context, "Please enter email", Toast.LENGTH_SHORT).show()
                     }
-                } else {
-                    Toast.makeText(context, "Please enter email", Toast.LENGTH_SHORT).show()
+                    // 用 Google 建立的帳號沒有密碼，直接走 Google 流程
+                    cleanEmail.endsWith("@gmail.com", ignoreCase = true) -> {
+                        Toast.makeText(
+                            context,
+                            "Gmail account: redirecting to Google sign-in",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        startGoogleSignIn()
+                    }
+                    cleanPassword.isEmpty() -> {
+                        Toast.makeText(context, "Please enter password", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> loginWithPassword(cleanEmail, cleanPassword)
                 }
             },
             modifier = Modifier.fillMaxWidth(),
             enabled = !isLoading
         ) {
-            if (isLoading) CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White) else Text("Login")
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp),
+                    color = Color.White,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Text("Login")
+            }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "OR", color = Color.Gray)
+        Text(text = "OR", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Google 登錄按鈕 (手動點擊)
         OutlinedButton(
-            onClick = {
-                val signInIntent = googleSignInClient.signInIntent
-                googleSignInLauncher.launch(signInIntent)
-            },
+            onClick = { startGoogleSignIn() },
             modifier = Modifier.fillMaxWidth(),
-            enabled = !isLoading
+            enabled = !isLoading && googleConfigured
         ) {
             Text("Sign in with Google")
         }

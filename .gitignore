@@ -6,6 +6,11 @@ __pycache__/
 venv/
 env/
 .env
+.pytest_cache/
+.ruff_cache/
+
+# Backend 上傳的頭像（執行時產生，不進版控）
+backend/static/
 
 # Android / Gradle
 .gradle/

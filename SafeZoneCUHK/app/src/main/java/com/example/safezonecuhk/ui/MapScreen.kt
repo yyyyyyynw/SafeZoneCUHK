@@ -9,10 +9,21 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -23,9 +34,31 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +73,7 @@ import com.example.safezonecuhk.api.RetrofitClient
 import com.example.safezonecuhk.api.SessionManager
 import com.example.safezonecuhk.model.Event
 import com.example.safezonecuhk.model.EventCreate
+import com.example.safezonecuhk.model.EventTypes
 import com.example.safezonecuhk.model.FcmTokenRequest
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.maps.CameraUpdateFactory
@@ -48,10 +82,21 @@ import com.google.android.gms.maps.model.CameraPosition
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.tasks.OnCompleteListener
 import com.google.firebase.messaging.FirebaseMessaging
-import com.google.maps.android.compose.*
+import com.google.maps.android.compose.GoogleMap
+import com.google.maps.android.compose.MapProperties
+import com.google.maps.android.compose.MapUiSettings
+import com.google.maps.android.compose.Marker
+import com.google.maps.android.compose.MarkerState
+import com.google.maps.android.compose.rememberCameraPositionState
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import retrofit2.HttpException
+import java.io.IOException
+import java.util.Locale
+
+private const val EVENT_QUERY_LIMIT = 300
+private const val EVENT_QUERY_DAYS = 7
+
+private val CAMPUS_CENTER = LatLng(22.413663064636886, 114.21024305185985)
 
 @SuppressLint("MissingPermission")
 @Composable
@@ -59,75 +104,97 @@ fun MapScreen(navController: NavController) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    // --- 默認中心點 (用戶指定的出發點) ---
-    val defaultLat = 22.413663064636886
-    val defaultLng = 114.21024305185985
-    val defaultLocation = LatLng(defaultLat, defaultLng)
-
     val cameraPositionState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(defaultLocation, 17f)
+        position = CameraPosition.fromLatLngZoom(CAMPUS_CENTER, 17f)
     }
 
-    // 數據狀態
+    // --- 數據狀態 ---
     var events by remember { mutableStateOf<List<Event>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     var isRefreshing by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     // --- 狀態：創建新事件 ---
-    var showCreateDialog by remember { mutableStateOf(false) }
-    var newEventLocation by remember { mutableStateOf<LatLng?>(null) }
-    var newEventTitle by remember { mutableStateOf("") }
-    var newEventDesc by remember { mutableStateOf("") }
-    var newEventType by remember { mutableStateOf("Danger") }
-    val iconOptions = listOf("Danger", "Maintenance", "Info", "Other")
+    var showCreateDialog by rememberSaveable { mutableStateOf(false) }
+    var newEventLatitude by rememberSaveable { mutableStateOf<Double?>(null) }
+    var newEventLongitude by rememberSaveable { mutableStateOf<Double?>(null) }
+    var newEventTitle by rememberSaveable { mutableStateOf("") }
+    var newEventDesc by rememberSaveable { mutableStateOf("") }
+    var newEventType by rememberSaveable { mutableStateOf(EventTypes.DANGER) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     // --- 狀態：查看事件詳情 ---
     var selectedEventForDetail by remember { mutableStateOf<Event?>(null) }
 
-    // 權限與定位
-    var hasLocationPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.ACCESS_FINE_LOCATION
-            ) == PackageManager.PERMISSION_GRANTED
-        )
+    var hasLocationPermission by remember { mutableStateOf(context.hasLocationPermission()) }
+
+    fun handleAuthFailure(error: Throwable): Boolean {
+        if (error is HttpException && error.code() == 401) {
+            SessionManager.clearSession()
+            navController.navigate("login") {
+                popUpTo(0) { inclusive = true }
+            }
+            return true
+        }
+        return false
     }
 
     val locationPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        hasLocationPermission = isGranted
-        if (isGranted) {
-            val fusedLocationClient = LocationServices.getFusedLocationProviderClient(context)
-            fusedLocationClient.lastLocation.addOnSuccessListener { location ->
-                location?.let {
-                    cameraPositionState.move(
-                        CameraUpdateFactory.newLatLngZoom(LatLng(it.latitude, it.longitude), 17f)
-                    )
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        hasLocationPermission = granted[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+            granted[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+
+        if (hasLocationPermission) {
+            LocationServices.getFusedLocationProviderClient(context)
+                .lastLocation
+                .addOnSuccessListener { location ->
+                    location?.let {
+                        cameraPositionState.move(
+                            CameraUpdateFactory.newLatLngZoom(
+                                LatLng(it.latitude, it.longitude),
+                                17f
+                            )
+                        )
+                    }
                 }
-            }
         }
     }
 
-    // 初始化：加載事件並註冊 FCM
+    // 初始化：載入事件並註冊 FCM token
     LaunchedEffect(Unit) {
         if (!hasLocationPermission) {
-            locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-        }
-        loadEvents(scope, context) { loadedEvents ->
-            events = loadedEvents
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
         }
 
-        // 確保 FCM Token 已註冊到後端
+        try {
+            events = loadEvents()
+            loadError = null
+        } catch (e: Exception) {
+            if (!handleAuthFailure(e)) {
+                loadError = e.toUserMessage()
+            }
+        } finally {
+            isLoading = false
+        }
+
         FirebaseMessaging.getInstance().token.addOnCompleteListener(OnCompleteListener { task ->
-            if (!task.isSuccessful) return@OnCompleteListener
+            if (!task.isSuccessful) {
+                return@OnCompleteListener
+            }
             val token = task.result
-            SessionManager.fcmToken = token
+            SessionManager.setFcmToken(token)
             scope.launch {
                 try {
                     RetrofitClient.instance.registerFcmToken(FcmTokenRequest(token))
                 } catch (e: Exception) {
-                    // Ignore
+                    // 沒有推送不影響主要功能，只記錄下來
+                    android.util.Log.w("MapScreen", "FCM token 註冊失敗", e)
                 }
             }
         })
@@ -136,59 +203,63 @@ fun MapScreen(navController: NavController) {
     // --- 實時監聽 FCM 推送的新事件 ---
     LaunchedEffect(Unit) {
         FcmMessageManager.eventFlow.collect { newEvent ->
-            // 將新事件添加到列表並去重
             events = (events + newEvent).distinctBy { it.id }
-            Toast.makeText(context, "New Alert: ${newEvent.title}", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, "New alert: ${newEvent.title}", Toast.LENGTH_LONG).show()
         }
     }
 
     Scaffold(
         floatingActionButton = {
-            Column {
-                // 刷新按鈕 (雖然有實時推送，但保留手動刷新以防萬一)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // 個人資料
+                FloatingActionButton(
+                    onClick = { navController.navigate("profile") },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Icon(Icons.Default.Person, contentDescription = "Profile")
+                }
+
+                // 手動刷新（FCM 有延遲時的備案）
                 FloatingActionButton(
                     onClick = {
-                        if (!isRefreshing) {
-                            isRefreshing = true
-                            scope.launch {
-                                cameraPositionState.animate(
-                                    CameraUpdateFactory.newLatLngZoom(defaultLocation, 17f),
-                                    1000
-                                )
-
-                                val result = withTimeoutOrNull(2000L) {
-                                    try {
-                                        RetrofitClient.instance.getEvents()
-                                    } catch (e: Exception) {
-                                        null
-                                    }
+                        if (isRefreshing) return@FloatingActionButton
+                        isRefreshing = true
+                        scope.launch {
+                            try {
+                                events = loadEvents()
+                                loadError = null
+                                Toast.makeText(context, "Events refreshed", Toast.LENGTH_SHORT)
+                                    .show()
+                            } catch (e: Exception) {
+                                if (!handleAuthFailure(e)) {
+                                    Toast.makeText(
+                                        context,
+                                        "Refresh failed: ${e.toUserMessage()}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
-
-                                if (result != null) {
-                                    events = result
-                                    Toast.makeText(context, "Events refreshed", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Refresh timed out", Toast.LENGTH_SHORT).show()
-                                }
+                            } finally {
                                 isRefreshing = false
                             }
                         }
-                    },
-                    modifier = Modifier.padding(bottom = 16.dp)
+                    }
                 ) {
                     if (isRefreshing) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     } else {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                 }
 
-                // 登出按鈕
+                // 登出
                 FloatingActionButton(
                     onClick = {
                         SessionManager.clearSession()
                         navController.navigate("login") {
-                            popUpTo("map") { inclusive = true }
+                            popUpTo(0) { inclusive = true }
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.errorContainer
@@ -202,39 +273,26 @@ fun MapScreen(navController: NavController) {
             GoogleMap(
                 modifier = Modifier.fillMaxSize(),
                 cameraPositionState = cameraPositionState,
-                properties = MapProperties(
-                    isMyLocationEnabled = hasLocationPermission
-                ),
+                properties = MapProperties(isMyLocationEnabled = hasLocationPermission),
                 uiSettings = MapUiSettings(
                     myLocationButtonEnabled = true,
                     zoomControlsEnabled = false,
                     mapToolbarEnabled = false
                 ),
                 onMapLongClick = { latLng ->
-                    newEventLocation = latLng
+                    newEventLatitude = latLng.latitude
+                    newEventLongitude = latLng.longitude
                     newEventTitle = ""
                     newEventDesc = ""
-                    newEventType = "Danger"
+                    newEventType = EventTypes.DANGER
                     showCreateDialog = true
                 }
             ) {
-                // 默認位置標記
-                Marker(
-                    state = MarkerState(position = defaultLocation),
-                    title = "My Location",
-                    snippet = "Navigation Start Point",
-                    icon = BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE)
-                )
-
-                // 事件標記
                 events.forEach { event ->
-                    val position = LatLng(event.latitude, event.longitude)
-                    val iconColor = getMarkerHueByType(event.type)
-
                     Marker(
-                        state = MarkerState(position = position),
+                        state = MarkerState(position = LatLng(event.latitude, event.longitude)),
                         title = event.title,
-                        icon = BitmapDescriptorFactory.defaultMarker(iconColor),
+                        icon = BitmapDescriptorFactory.defaultMarker(getMarkerHueByType(event.type)),
                         onClick = {
                             selectedEventForDetail = event
                             true
@@ -243,27 +301,42 @@ fun MapScreen(navController: NavController) {
                 }
             }
 
-            // 頂部提示條
+            // 頂部提示條（載入中 / 錯誤 / 一般說明）
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp)
                     .align(Alignment.TopCenter),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 shape = MaterialTheme.shapes.medium,
                 shadowElevation = 4.dp
             ) {
-                Text(
-                    text = "Long press to report • Click marker for details",
+                Row(
                     modifier = Modifier.padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = when {
+                            isLoading -> "Loading nearby events..."
+                            loadError != null -> "Could not load events: $loadError"
+                            else -> "Long press to report • Tap a marker for details"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (loadError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                    )
+                }
             }
 
             // --- 1. 查看事件詳情與導航彈窗 ---
-            if (selectedEventForDetail != null) {
-                val event = selectedEventForDetail!!
+            selectedEventForDetail?.let { event ->
                 val typeColor = getMarkerColorByType(event.type)
 
                 AlertDialog(
@@ -280,18 +353,18 @@ fun MapScreen(navController: NavController) {
                             Surface(
                                 color = typeColor.copy(alpha = 0.2f),
                                 shape = RoundedCornerShape(4.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, typeColor)
+                                border = BorderStroke(1.dp, typeColor)
                             ) {
                                 Text(
                                     text = event.type,
-                                    color = Color.Black,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
 
-                            Divider()
+                            HorizontalDivider()
 
                             Text("Description:", style = MaterialTheme.typography.labelLarge)
                             Text(
@@ -303,47 +376,60 @@ fun MapScreen(navController: NavController) {
                             Text(
                                 text = "Reported by: ${event.created_by}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.Gray
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     },
                     confirmButton = {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            // --- 導航按鈕 ---
                             Button(
                                 onClick = {
-                                    val saddr = "$defaultLat,$defaultLng"
-                                    val daddr = "${event.latitude},${event.longitude}"
-                                    val uriString = "http://maps.google.com/maps?saddr=$saddr&daddr=$daddr"
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
-                                    intent.setClassName("com.google.android.apps.maps", "com.google.android.maps.MapsActivity")
-
+                                    val source = "$CAMPUS_CENTER_LAT,$CAMPUS_CENTER_LNG"
+                                    val destination = "${event.latitude},${event.longitude}"
+                                    val uriString =
+                                        "http://maps.google.com/maps?saddr=$source&daddr=$destination"
+                                    val uri = Uri.parse(uriString)
+                                    val mapsIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                                        setClassName(
+                                            "com.google.android.apps.maps",
+                                            "com.google.android.maps.MapsActivity"
+                                        )
+                                    }
                                     try {
-                                        context.startActivity(intent)
+                                        context.startActivity(mapsIntent)
                                     } catch (e: Exception) {
-                                        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
-                                        context.startActivity(browserIntent)
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
                                     }
                                     selectedEventForDetail = null
                                 },
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.Default.Navigation,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Navigate Here")
                             }
 
-                            // --- 加入聊天室按鈕 ---
                             Button(
                                 onClick = {
                                     selectedEventForDetail = null
-                                    navController.navigate("chat/${event.id}/${event.title}")
+                                    navController.navigate(
+                                        "chat/${Uri.encode(event.id)}/${Uri.encode(event.title)}"
+                                    )
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.secondary
+                                )
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Join Chat Room")
                             }
@@ -360,7 +446,7 @@ fun MapScreen(navController: NavController) {
             // --- 2. 報告新事件對話框 ---
             if (showCreateDialog) {
                 AlertDialog(
-                    onDismissRequest = { showCreateDialog = false },
+                    onDismissRequest = { if (!isSubmitting) showCreateDialog = false },
                     modifier = Modifier.fillMaxWidth(0.95f),
                     title = {
                         Text(
@@ -374,25 +460,32 @@ fun MapScreen(navController: NavController) {
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            // Location Info
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(Icons.Default.LocationOn, contentDescription = "Loc", modifier = Modifier.size(16.dp))
+                                    Icon(
+                                        Icons.Default.LocationOn,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        "${newEventLocation?.latitude?.toString()?.take(7)}, ${newEventLocation?.longitude?.toString()?.take(7)}",
+                                        text = formatCoordinates(
+                                            newEventLatitude,
+                                            newEventLongitude
+                                        ),
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
                             }
 
-                            // Input Fields
                             OutlinedTextField(
                                 value = newEventTitle,
                                 onValueChange = { newEventTitle = it },
@@ -413,39 +506,46 @@ fun MapScreen(navController: NavController) {
                                 shape = RoundedCornerShape(12.dp)
                             )
 
-                            Divider(modifier = Modifier.padding(vertical = 4.dp))
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                            // Icon Selector
                             Text("Select Icon Type:", style = MaterialTheme.typography.labelMedium)
 
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                items(iconOptions) { type ->
+                                items(EventTypes.all) { type ->
                                     val isSelected = newEventType == type
-                                    val color = getMarkerColorByType(type)
-
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable { newEventType = type }
-                                            .background(if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+                                            .background(
+                                                if (isSelected) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    Color.Transparent
+                                                }
+                                            )
                                             .padding(8.dp)
                                     ) {
                                         Box(
                                             modifier = Modifier
                                                 .size(24.dp)
                                                 .clip(CircleShape)
-                                                .background(color)
+                                                .background(getMarkerColorByType(type))
                                                 .border(1.dp, Color.Gray, CircleShape)
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
                                             text = type,
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            fontWeight = if (isSelected) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            }
                                         )
                                     }
                                 }
@@ -455,43 +555,71 @@ fun MapScreen(navController: NavController) {
                     confirmButton = {
                         Button(
                             onClick = {
-                                newEventLocation?.let { loc ->
-                                    if (newEventTitle.isNotEmpty()) {
-                                        scope.launch {
-                                            try {
-                                                val currentUser = SessionManager.currentUserName ?: "Anonymous"
-                                                val newEventCreate = EventCreate(
-                                                    title = newEventTitle,
-                                                    description = newEventDesc,
-                                                    type = newEventType,
-                                                    latitude = loc.latitude,
-                                                    longitude = loc.longitude,
-                                                    created_by = currentUser
-                                                )
+                                val latitude = newEventLatitude
+                                val longitude = newEventLongitude
+                                if (latitude == null || longitude == null) {
+                                    return@Button
+                                }
 
-                                                RetrofitClient.instance.createEvent(newEventCreate)
-                                                // 這裡不需要手動刷新 events，因為後端會發送 FCM 推送
-                                                // 但為了體驗，如果 FCM 有延遲，可以先關閉對話框
-                                                Toast.makeText(context, "Event Reported! Notification sent to all users.", Toast.LENGTH_SHORT).show()
-                                                showCreateDialog = false
-                                                // loadEvents(scope, context) { events = it } // 可選：保留作為備份
-                                            } catch (e: Exception) {
-                                                Toast.makeText(context, "Failed to report: ${e.message}", Toast.LENGTH_SHORT).show()
-                                            }
+                                val title = newEventTitle.trim()
+                                if (title.isEmpty()) {
+                                    Toast.makeText(context, "Title is required", Toast.LENGTH_SHORT)
+                                        .show()
+                                    return@Button
+                                }
+                                if (isSubmitting) {
+                                    return@Button
+                                }
+
+                                isSubmitting = true
+                                scope.launch {
+                                    try {
+                                        val created = RetrofitClient.instance.createEvent(
+                                            EventCreate(
+                                                title = title,
+                                                description = newEventDesc.trim(),
+                                                type = newEventType,
+                                                latitude = latitude,
+                                                longitude = longitude
+                                            )
+                                        )
+                                        events = (events + created).distinctBy { it.id }
+                                        showCreateDialog = false
+                                        Toast.makeText(
+                                            context,
+                                            "Event reported",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    } catch (e: Exception) {
+                                        if (!handleAuthFailure(e)) {
+                                            Toast.makeText(
+                                                context,
+                                                "Failed to report: ${e.toUserMessage()}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
                                         }
-                                    } else {
-                                        Toast.makeText(context, "Title is required", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isSubmitting = false
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !isSubmitting
                         ) {
-                            Text("Submit Report")
+                            if (isSubmitting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Text("Submit Report")
+                            }
                         }
                     },
                     dismissButton = {
                         TextButton(
                             onClick = { showCreateDialog = false },
+                            enabled = !isSubmitting,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Cancel")
@@ -503,41 +631,47 @@ fun MapScreen(navController: NavController) {
     }
 }
 
-private fun getMarkerColorByType(type: String): Color {
-    return when (type) {
-        "Danger" -> Color.Red
-        "Maintenance" -> Color(0xFFFFA500)
-        "Info" -> Color.Blue
-        "Other" -> Color.Green
-        else -> Color.Magenta
+private const val CAMPUS_CENTER_LAT = 22.413663064636886
+private const val CAMPUS_CENTER_LNG = 114.21024305185985
+
+private fun formatCoordinates(latitude: Double?, longitude: Double?): String {
+    if (latitude == null || longitude == null) {
+        return "No location selected"
     }
+    return String.format(Locale.US, "%.6f, %.6f", latitude, longitude)
 }
 
-private fun getMarkerHueByType(type: String): Float {
-    return when (type) {
-        "Danger" -> BitmapDescriptorFactory.HUE_RED
-        "Maintenance" -> BitmapDescriptorFactory.HUE_ORANGE
-        "Info" -> BitmapDescriptorFactory.HUE_BLUE
-        "Other" -> BitmapDescriptorFactory.HUE_GREEN
-        else -> BitmapDescriptorFactory.HUE_VIOLET
-    }
+private suspend fun loadEvents(): List<Event> =
+    RetrofitClient.instance.getEvents(limit = EVENT_QUERY_LIMIT, days = EVENT_QUERY_DAYS)
+
+private fun Context.hasLocationPermission(): Boolean {
+    val fine = ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(
+        this,
+        Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    return fine || coarse
 }
 
-private fun loadEvents(
-    scope: kotlinx.coroutines.CoroutineScope,
-    context: Context,
-    onEventsLoaded: (List<Event>) -> Unit
-) {
-    scope.launch {
-        try {
-            val loadedEvents = RetrofitClient.instance.getEvents()
-            onEventsLoaded(loadedEvents)
-        } catch (e: HttpException) {
-            if (e.code() == 404) {
-                onEventsLoaded(emptyList())
-            }
-        } catch (e: Exception) {
-            // Log error
-        }
-    }
+private fun Throwable.toUserMessage(): String = when (this) {
+    is HttpException -> "Server error (${code()})"
+    is IOException -> "Cannot reach the server"
+    else -> message ?: "Unknown error"
+}
+
+private fun getMarkerColorByType(type: String): Color = when (EventTypes.normalize(type)) {
+    EventTypes.DANGER -> Color(0xFFD32F2F)
+    EventTypes.MAINTENANCE -> Color(0xFFFFA000)
+    EventTypes.INFO -> Color(0xFF1976D2)
+    else -> Color(0xFF388E3C)
+}
+
+private fun getMarkerHueByType(type: String): Float = when (EventTypes.normalize(type)) {
+    EventTypes.DANGER -> BitmapDescriptorFactory.HUE_RED
+    EventTypes.MAINTENANCE -> BitmapDescriptorFactory.HUE_ORANGE
+    EventTypes.INFO -> BitmapDescriptorFactory.HUE_BLUE
+    else -> BitmapDescriptorFactory.HUE_GREEN
 }

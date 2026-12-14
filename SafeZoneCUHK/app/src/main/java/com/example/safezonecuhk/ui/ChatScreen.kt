@@ -1,7 +1,17 @@
 package com.example.safezonecuhk.ui
 
 import android.widget.Toast
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -9,8 +19,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -20,12 +47,16 @@ import androidx.navigation.NavController
 import com.example.safezonecuhk.api.FcmMessageManager
 import com.example.safezonecuhk.api.RetrofitClient
 import com.example.safezonecuhk.model.ChatMessage
+import com.example.safezonecuhk.model.ChatMessageCreate
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val CHAT_HISTORY_LIMIT = 200
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(
-    navController: NavController, // 新增：用於導航返回
+    navController: NavController,
     eventId: String,
     eventTitle: String,
     userName: String,
@@ -35,32 +66,59 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // 消息列表狀態
     var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var inputText by remember { mutableStateOf("") }
+    var isLoading by remember { mutableStateOf(true) }
+    var isSending by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
     // 初始化：獲取歷史記錄
     LaunchedEffect(eventId) {
-        scope.launch {
-            try {
-                val history = RetrofitClient.instance.getChats(eventId)
-                messages = history
-                if (history.isNotEmpty()) {
-                    listState.scrollToItem(history.size - 1)
-                }
-            } catch (_: Exception) {
-                Toast.makeText(context, "Failed to load history", Toast.LENGTH_SHORT).show()
-            }
+        try {
+            messages = RetrofitClient.instance
+                .getChats(eventId, CHAT_HISTORY_LIMIT)
+                .distinctBy { it.dedupKey() }
+            loadError = null
+        } catch (e: Exception) {
+            loadError = e.message ?: "Failed to load history"
+            Toast.makeText(context, "Failed to load history", Toast.LENGTH_SHORT).show()
+        } finally {
+            isLoading = false
         }
     }
 
     // 監聽 FCM 實時消息
-    LaunchedEffect(Unit) {
+    LaunchedEffect(eventId) {
         FcmMessageManager.chatFlow.collect { newMessage ->
-            if (newMessage.event_id == eventId) {
+            if (newMessage.event_id == eventId &&
+                messages.none { it.dedupKey() == newMessage.dedupKey() }
+            ) {
                 messages = messages + newMessage
-                listState.animateScrollToItem(messages.size - 1)
             }
+        }
+    }
+
+    // 保底更新：FCM 憑證未設定或推送延遲時，仍能每 8 秒看到新訊息
+    LaunchedEffect(eventId) {
+        while (true) {
+            delay(8_000)
+            try {
+                val latest = RetrofitClient.instance.getChats(eventId, CHAT_HISTORY_LIMIT)
+                val known = messages.mapTo(mutableSetOf()) { it.dedupKey() }
+                val additions = latest.filterNot { it.dedupKey() in known }
+                if (additions.isNotEmpty()) {
+                    messages = messages + additions
+                }
+            } catch (e: Exception) {
+                // 背景更新失敗不用打擾使用者，下一輪會再試
+            }
+        }
+    }
+
+    // 有新訊息時捲到底部
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
         }
     }
 
@@ -70,10 +128,13 @@ fun ChatScreen(
                 title = {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(text = "Chat Room", style = MaterialTheme.typography.titleMedium)
-                        Text(text = eventTitle, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Text(
+                            text = eventTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
-                // --- 新增：退出按鈕 ---
                 navigationIcon = {
                     IconButton(onClick = { navController.popBackStack() }) {
                         Icon(
@@ -93,18 +154,38 @@ fun ChatScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // 消息列表
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .fillMaxWidth()
             ) {
-                items(messages) { msg ->
-                    val isMe = msg.sender_email == userEmail
-                    ChatBubble(message = msg, isMe = isMe)
+                when {
+                    isLoading -> CircularProgressIndicator(
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+
+                    messages.isEmpty() -> Text(
+                        text = loadError ?: "No messages yet. Say hello!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+
+                    else -> LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(vertical = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(messages, key = { it.dedupKey() }) { message ->
+                            ChatBubble(
+                                message = message,
+                                isMe = message.sender_email == userEmail
+                            )
+                        }
+                    }
                 }
             }
 
@@ -125,37 +206,53 @@ fun ChatScreen(
                         placeholder = { Text("Type a message...") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(24.dp),
-                        maxLines = 3
+                        maxLines = 3,
+                        enabled = !isSending
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
                         onClick = {
-                            if (inputText.isNotBlank()) {
-                                val newMsg = ChatMessage(
-                                    event_id = eventId,
-                                    sender_email = userEmail,
-                                    sender_name = userName,
-                                    content = inputText
-                                )
+                            val text = inputText.trim()
+                            if (text.isEmpty() || isSending) {
+                                return@IconButton
+                            }
 
-                                scope.launch {
-                                    try {
-                                        RetrofitClient.instance.sendMessage(newMsg)
-                                        messages = messages + newMsg
-                                        listState.animateScrollToItem(messages.size - 1)
-                                        inputText = ""
-                                    } catch (e: Exception) {
-                                        Toast.makeText(context, "Failed to send", Toast.LENGTH_SHORT).show()
+                            isSending = true
+                            scope.launch {
+                                try {
+                                    val sent = RetrofitClient.instance.sendMessage(
+                                        ChatMessageCreate(event_id = eventId, content = text)
+                                    )
+                                    if (messages.none { it.dedupKey() == sent.dedupKey() }) {
+                                        messages = messages + sent
                                     }
+                                    inputText = ""
+                                } catch (e: Exception) {
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to send: ${e.message}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } finally {
+                                    isSending = false
                                 }
                             }
                         },
+                        enabled = !isSending && inputText.isNotBlank(),
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = Color.White
                         )
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.width(20.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                        }
                     }
                 }
             }
@@ -171,17 +268,24 @@ fun ChatBubble(message: ChatMessage, isMe: Boolean) {
     ) {
         if (!isMe) {
             Text(
-                text = message.sender_name,
+                text = message.sender_name.ifBlank { "Anonymous" },
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.Gray,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(start = 8.dp, bottom = 4.dp)
             )
         }
 
         Surface(
-            color = if (isMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-            shape = if (isMe) RoundedCornerShape(16.dp, 16.dp, 2.dp, 16.dp)
-            else RoundedCornerShape(16.dp, 16.dp, 16.dp, 2.dp),
+            color = if (isMe) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            },
+            shape = if (isMe) {
+                RoundedCornerShape(16.dp, 16.dp, 2.dp, 16.dp)
+            } else {
+                RoundedCornerShape(16.dp, 16.dp, 16.dp, 2.dp)
+            },
             modifier = Modifier.widthIn(max = 280.dp)
         ) {
             Text(
@@ -193,3 +297,7 @@ fun ChatBubble(message: ChatMessage, isMe: Boolean) {
         }
     }
 }
+
+/** 用來去重：同一則訊息可能同時從歷史記錄與 FCM 送達。 */
+private fun ChatMessage.dedupKey(): String =
+    "$sender_email|${timestamp.orEmpty()}|$content"

@@ -6,15 +6,16 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// 從 local.properties（優先）或環境變數讀取 API Key，避免把 key 寫進版控。
-// 需要的變數：MAPS_API_KEY、FIREBASE_*（見 README / local.properties.example）
+// 從 local.properties（優先）或環境變數讀取設定，避免把 key 寫進版控。
+// 需要的變數：MAPS_API_KEY、GOOGLE_WEB_CLIENT_ID、FIREBASE_*、BACKEND_BASE_URL
+// （見 README / local.properties.example）
 val secretProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use { load(it) }
 }
 
-fun secret(name: String): String =
-    secretProperties.getProperty(name) ?: System.getenv(name) ?: ""
+fun secret(name: String, default: String = ""): String =
+    secretProperties.getProperty(name) ?: System.getenv(name) ?: default
 
 val requiredSecrets = listOf(
     "MAPS_API_KEY",
@@ -32,6 +33,18 @@ if (missingSecrets.isNotEmpty()) {
     )
 }
 
+if (secret("GOOGLE_WEB_CLIENT_ID").isEmpty()) {
+    logger.warn(
+        "缺少 GOOGLE_WEB_CLIENT_ID：Google 登入將無法運作，" +
+            "請填入與後端 GOOGLE_CLIENT_ID 相同的 Web Client ID。"
+    )
+}
+
+// 後端網址：模擬器用 10.0.2.2 連到主機，實機請改成你電腦的區網 IP 或 HTTPS 網域。
+val backendBaseUrl = secret("BACKEND_BASE_URL", "http://10.0.2.2:8000/")
+    .trimEnd('/') + "/"
+val googleWebClientId = secret("GOOGLE_WEB_CLIENT_ID")
+
 android {
     namespace = "com.example.safezonecuhk"
     compileSdk = 36
@@ -41,7 +54,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0"
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -54,11 +67,19 @@ android {
         resValue("string", "google_api_key", secret("FIREBASE_API_KEY"))
         resValue("string", "project_id", secret("FIREBASE_PROJECT_ID"))
         resValue("string", "google_storage_bucket", secret("FIREBASE_STORAGE_BUCKET"))
+
+        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
+        buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
     }
 
     buildTypes {
-        release {
+        debug {
+            // 除錯時可把 RetrofitClient 的 log level 改成 BODY
             isMinifyEnabled = false
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -74,11 +95,11 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
 dependencies {
-
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -87,6 +108,27 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.security.crypto)
+
+    // Google Maps / 定位 / Google 登入
+    implementation(libs.maps.compose)
+    implementation(libs.play.services.maps)
+    implementation(libs.play.services.location)
+    implementation(libs.play.services.auth)
+
+    // 網路
+    implementation(libs.retrofit)
+    implementation(libs.retrofit.converter.gson)
+    implementation(libs.okhttp.logging.interceptor)
+
+    // 圖片
+    implementation(libs.coil.compose)
+
+    // 推播
+    implementation(libs.firebase.messaging)
+
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
@@ -94,29 +136,4 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
-
-    implementation("androidx.navigation:navigation-compose:2.7.7")
-
-    // Google Maps
-    implementation("com.google.maps.android:maps-compose:4.3.3")
-    implementation("com.google.android.gms:play-services-maps:18.2.0")
-    implementation("com.google.android.gms:play-services-location:21.2.0")
-
-    // Retrofit (網絡請求)
-    implementation("com.squareup.retrofit2:retrofit:2.9.0")
-    implementation("com.squareup.retrofit2:converter-gson:2.9.0")
-    // *** 新增：日誌攔截器 (用於查看 500 錯誤的具體原? ***
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
-
-    // Google Auth
-    implementation("com.google.android.gms:play-services-auth:21.0.0")
-
-    // Coil (圖片加載)
-    implementation("io.coil-kt:coil-compose:2.6.0")
-
-    // Material Icons
-    implementation("androidx.compose.material:material-icons-extended:1.6.3")
-
-    // Firebase Messaging
-    implementation("com.google.firebase:firebase-messaging:23.4.1")
 }
